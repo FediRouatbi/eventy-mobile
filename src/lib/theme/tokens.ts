@@ -20,6 +20,14 @@ export type AppThemeColors = {
 
 export type AppTheme = {
   colors: AppThemeColors;
+  typography: {
+    hero: number;
+    title: number;
+    section: number;
+    body: number;
+    meta: number;
+    small: number;
+  };
   radius: {
     sm: number;
     md: number;
@@ -29,6 +37,14 @@ export type AppTheme = {
 };
 
 const radiusBase = 14;
+const typography = {
+  hero: 30,
+  title: 26,
+  section: 21,
+  body: 14,
+  meta: 13,
+  small: 12
+};
 
 export const lightTheme: AppTheme = {
   colors: {
@@ -55,7 +71,8 @@ export const lightTheme: AppTheme = {
     md: radiusBase * 0.8,
     lg: radiusBase,
     xl: radiusBase * 1.4
-  }
+  },
+  typography
 };
 
 export const darkTheme: AppTheme = {
@@ -83,5 +100,6 @@ export const darkTheme: AppTheme = {
     md: radiusBase * 0.8,
     lg: radiusBase,
     xl: radiusBase * 1.4
-  }
+  },
+  typography
 };

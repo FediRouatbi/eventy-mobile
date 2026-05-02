@@ -1,5 +1,6 @@
 import { Link, useRouter } from "expo-router";
 import { useState } from "react";
+import { Ionicons } from "@expo/vector-icons";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -12,51 +13,54 @@ import {
 } from "react-native";
 
 import { Screen } from "@/components/layout/Screen";
+import { Surface } from "@/components/ui/Surface";
+import { useToast } from "@/components/ui/Toast";
 import { useAuthSession } from "@/features/auth/session";
-import { ApiError } from "@/lib/api/client";
+import { getErrorMessage } from "@/lib/api/errors";
 import { useAppTheme } from "@/lib/theme/provider";
 
 export default function RegisterScreen() {
   const { colors, radius } = useAppTheme();
+  const { showLoadingToast, showToast, updateToast } = useToast();
   const { register } = useAuthSession();
   const router = useRouter();
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [feedback, setFeedback] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   async function handleSubmit() {
     if (!name.trim() || !email.trim() || !password.trim()) {
-      setError("Name, email, and password are required.");
+      showToast({
+        title: "Missing details",
+        message: "Name, email, and password are required.",
+        tone: "error"
+      });
       return;
     }
 
-    setError(null);
-    setFeedback(null);
     setIsSubmitting(true);
+    const toastId = showLoadingToast("Creating your account...", "Registration");
 
     try {
       const message = await register(name, email, password);
-      setFeedback(message || "Registration started. Check your email for OTP.");
+      updateToast(toastId, {
+        title: "Check your email",
+        message: message || "Verify your email before signing in.",
+        tone: "success"
+      });
       setTimeout(() => {
-        router.replace({
-          pathname: "/(auth)/verify-otp",
-          params: {
-            email: email.trim().toLowerCase()
-          }
-        });
+        router.replace("/(auth)/login");
       }, 700);
     } catch (submitError) {
-      if (submitError instanceof ApiError) {
-        setError(submitError.message);
-      } else if (submitError instanceof Error) {
-        setError(submitError.message);
-      } else {
-        setError("Unable to register right now.");
-      }
+      const message = getErrorMessage(submitError, "Unable to register right now.");
+      updateToast(toastId, {
+        title: "Registration failed",
+        message,
+        tone: "error"
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -74,25 +78,18 @@ export default function RegisterScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: colors.card,
-                borderColor: colors.border,
-                borderRadius: radius.lg
-              }
-            ]}
-          >
+          <Surface style={styles.card}>
             <Text style={[styles.kicker, { color: colors.mutedForeground }]}>Eventy</Text>
             <Text style={[styles.title, { color: colors.foreground }]}>Create account</Text>
             <Text style={[styles.body, { color: colors.mutedForeground }]}>
-              Start registration. OTP verification screens will be next in the auth phase.
+              Create your account to book tickets, manage orders, and access your event wallet.
             </Text>
 
-            <View style={[styles.inputWrap, { borderColor: colors.input, borderRadius: radius.md }]}>
+            <View style={[styles.inputWrap, styles.inputWithIcon, { borderColor: colors.input, borderRadius: radius.md }]}>
               <TextInput
                 autoCapitalize="words"
+                autoComplete="name"
+                enterKeyHint="next"
                 onChangeText={setName}
                 placeholder="Full name"
                 placeholderTextColor={colors.mutedForeground}
@@ -106,6 +103,8 @@ export default function RegisterScreen() {
               <TextInput
                 autoCapitalize="none"
                 autoCorrect={false}
+                autoComplete="email"
+                enterKeyHint="next"
                 keyboardType="email-address"
                 onChangeText={setEmail}
                 placeholder="Email"
@@ -120,22 +119,29 @@ export default function RegisterScreen() {
               <TextInput
                 autoCapitalize="none"
                 autoCorrect={false}
+                autoComplete="new-password"
+                enterKeyHint="done"
                 onChangeText={setPassword}
                 placeholder="Password"
                 placeholderTextColor={colors.mutedForeground}
-                secureTextEntry
-                style={[styles.input, { color: colors.foreground }]}
+                secureTextEntry={!showPassword}
+                style={[styles.input, styles.inputWithTrailingIcon, { color: colors.foreground }]}
+                textContentType="newPassword"
                 underlineColorAndroid="transparent"
                 value={password}
               />
+              <Pressable
+                hitSlop={8}
+                onPress={() => setShowPassword((current) => !current)}
+                style={styles.passwordToggle}
+              >
+                <Ionicons
+                  name={showPassword ? "eye-off-outline" : "eye-outline"}
+                  size={20}
+                  color={colors.mutedForeground}
+                />
+              </Pressable>
             </View>
-
-            {error ? (
-              <Text style={[styles.errorText, { color: colors.destructive }]}>{error}</Text>
-            ) : null}
-            {feedback ? (
-              <Text style={[styles.feedbackText, { color: colors.primary }]}>{feedback}</Text>
-            ) : null}
 
             <Pressable
               disabled={isSubmitting}
@@ -150,7 +156,7 @@ export default function RegisterScreen() {
               ]}
             >
               <Text style={[styles.primaryButtonText, { color: colors.primaryForeground }]}>
-                {isSubmitting ? "Submitting..." : "Start registration"}
+                {isSubmitting ? "Creating..." : "Create account"}
               </Text>
             </Pressable>
 
@@ -169,7 +175,7 @@ export default function RegisterScreen() {
                 </Text>
               </Pressable>
             </Link>
-          </View>
+          </Surface>
         </ScrollView>
       </KeyboardAvoidingView>
     </Screen>
@@ -187,8 +193,6 @@ const styles = StyleSheet.create({
     paddingBottom: 40
   },
   card: {
-    borderWidth: 1,
-    padding: 20,
     gap: 14
   },
   kicker: {
@@ -216,13 +220,20 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
     borderWidth: 0
   },
-  errorText: {
-    fontSize: 13,
-    fontWeight: "600"
+  inputWithIcon: {
+    position: "relative"
   },
-  feedbackText: {
-    fontSize: 13,
-    fontWeight: "600"
+  inputWithTrailingIcon: {
+    paddingRight: 52
+  },
+  passwordToggle: {
+    position: "absolute",
+    right: 0,
+    top: 0,
+    bottom: 0,
+    width: 44,
+    alignItems: "center",
+    justifyContent: "center"
   },
   primaryButton: {
     marginTop: 2,

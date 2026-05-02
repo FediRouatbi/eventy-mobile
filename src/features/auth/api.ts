@@ -18,37 +18,19 @@ export type AuthResult = {
   user: Profile;
 };
 
-type MessageResponse = {
-  message: string;
+type EmailAvailabilityResult = {
+  available: boolean;
 };
 
-export function loginWithPassword(input: { email: string; password: string }) {
-  return apiRequest<AuthResult>("/v1/auth/login", {
+export function loginWithFirebase(input: { id_token: string; platform: "android" | "ios" | "web" }) {
+  return apiRequest<AuthResult>("/v1/auth/firebase/login", {
     method: "POST",
     body: input
   });
 }
 
-export function registerWithPassword(input: {
-  name: string;
-  email: string;
-  password: string;
-}) {
-  return apiRequest<MessageResponse>("/v1/auth/register", {
-    method: "POST",
-    body: input
-  });
-}
-
-export function resendRegisterOtp(input: { email: string }) {
-  return apiRequest<MessageResponse>("/v1/auth/register/resend-otp", {
-    method: "POST",
-    body: input
-  });
-}
-
-export function verifyRegisterOtp(input: { email: string; otp: string }) {
-  return apiRequest<AuthResult>("/v1/auth/register/verify", {
+export function checkEmailAvailability(input: { email: string }) {
+  return apiRequest<EmailAvailabilityResult>("/v1/auth/firebase/email-availability", {
     method: "POST",
     body: input
   });
@@ -70,6 +52,14 @@ export function fetchMe(accessToken: string) {
   });
 }
 
+export function updateMe(accessToken: string, input: { name: string; email: string }) {
+  return apiRequest<Profile>("/v1/users/me", {
+    method: "PATCH",
+    accessToken,
+    body: input
+  });
+}
+
 export function logoutWithToken(refreshToken?: string) {
   return apiRequest<void>("/v1/auth/logout", {
     method: "POST",
@@ -78,16 +68,5 @@ export function logoutWithToken(refreshToken?: string) {
           refresh_token: refreshToken
         }
       : undefined
-  });
-}
-
-export function changePassword(
-  accessToken: string,
-  input: { current_password: string; new_password: string }
-) {
-  return apiRequest<void>("/v1/auth/change-password", {
-    method: "PATCH",
-    accessToken,
-    body: input
   });
 }

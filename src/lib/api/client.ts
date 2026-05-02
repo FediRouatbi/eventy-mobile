@@ -4,7 +4,10 @@ type RequestInitOptions = Omit<RequestInit, "body" | "headers"> & {
   body?: unknown;
   headers?: HeadersInit;
   accessToken?: string;
+  timeoutMs?: number;
 };
+
+const DEFAULT_API_TIMEOUT_MS = 12_000;
 
 export class ApiError extends Error {
   status: number;
@@ -20,6 +23,11 @@ export class ApiError extends Error {
 
 export async function apiRequest<T>(path: string, options: RequestInitOptions = {}): Promise<T> {
   const headers = new Headers(options.headers);
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
+  const timeoutHandle = setTimeout(() => {
+    controller.abort();
+  }, timeoutMs);
 
   if (!headers.has("Content-Type") && options.body != null) {
     headers.set("Content-Type", "application/json");
@@ -29,11 +37,22 @@ export async function apiRequest<T>(path: string, options: RequestInitOptions = 
     headers.set("Authorization", `Bearer ${options.accessToken}`);
   }
 
-  const response = await fetch(`${env.apiBaseUrl}${path}`, {
-    ...options,
-    headers,
-    body: options.body == null ? undefined : JSON.stringify(options.body)
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${env.apiBaseUrl}${path}`, {
+      ...options,
+      headers,
+      signal: controller.signal,
+      body: options.body == null ? undefined : JSON.stringify(options.body)
+    });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new ApiError("Request timed out. Please check your connection and API server.", 408);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
 
   if (!response.ok) {
     let details: unknown;

@@ -1,17 +1,30 @@
 import * as SecureStore from "expo-secure-store";
 import { createContext, PropsWithChildren, useContext, useEffect, useMemo, useState } from "react";
+import { Platform } from "react-native";
 
 import {
-  changePassword,
+  checkEmailAvailability,
   fetchMe,
-  loginWithPassword,
+  loginWithFirebase,
   logoutWithToken,
   Profile,
   refreshWithToken,
-  registerWithPassword,
-  resendRegisterOtp,
-  verifyRegisterOtp
+  updateMe
 } from "@/features/auth/api";
+import {
+  createFirebaseUser,
+  firebaseAuth,
+  getFirebaseIDToken,
+  isPasswordProviderUser,
+  sendFirebaseEmailVerification,
+  sendFirebasePasswordReset,
+  signInToFirebaseWithEmail,
+  signInToFirebaseWithGoogleIdToken,
+  signOutFromFirebase,
+  subscribeToFirebaseAuth,
+  updateFirebasePassword
+} from "@/features/auth/firebase";
+import { signOutFromGoogleProvider } from "@/features/auth/google";
 
 const SESSION_STORAGE_KEY = "eventy-mobile.auth-session";
 const ACCESS_TOKEN_REFRESH_BUFFER_MS = 60_000;
@@ -22,12 +35,11 @@ type PersistedAuthSession = {
   refreshToken: string;
   refreshExpiresAt: string;
   user: Profile;
-  hasCompletedOnboarding: boolean;
 };
 
 type AuthSession = {
   isAuthenticated: boolean;
-  hasCompletedOnboarding: boolean;
+  accessToken: string | null;
   userName: string | null;
   userEmail: string | null;
   user: Profile | null;
@@ -36,13 +48,15 @@ type AuthSession = {
 type AuthSessionContextValue = {
   session: AuthSession;
   isHydrating: boolean;
+  canChangePassword: boolean;
   signIn: (email: string, password: string) => Promise<void>;
+  signInWithGoogleIdToken: (idToken: string, platform: "android" | "ios" | "web") => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<string>;
-  resendRegistrationOtp: (email: string) => Promise<string>;
-  verifyRegistrationOtp: (email: string, otp: string) => Promise<void>;
+  requestPasswordResetEmail: (email: string) => Promise<string>;
+  getFreshAccessToken: () => Promise<string>;
+  updateProfile: (name: string, email: string) => Promise<Profile>;
   updatePassword: (currentPassword: string, nextPassword: string) => Promise<void>;
   signOut: () => Promise<void>;
-  completeOnboarding: () => Promise<void>;
 };
 
 const AuthSessionContext = createContext<AuthSessionContextValue | null>(null);
@@ -73,7 +87,7 @@ function toSessionShape(session: PersistedAuthSession | null): AuthSession {
   if (!session) {
     return {
       isAuthenticated: false,
-      hasCompletedOnboarding: false,
+      accessToken: null,
       userName: null,
       userEmail: null,
       user: null
@@ -82,7 +96,7 @@ function toSessionShape(session: PersistedAuthSession | null): AuthSession {
 
   return {
     isAuthenticated: true,
-    hasCompletedOnboarding: session.hasCompletedOnboarding,
+    accessToken: session.accessToken,
     userName: session.user.name,
     userEmail: session.user.email,
     user: session.user
@@ -125,6 +139,13 @@ async function writeStoredSession(value: PersistedAuthSession | null) {
 export function AuthSessionProvider({ children }: PropsWithChildren) {
   const [persisted, setPersisted] = useState<PersistedAuthSession | null>(null);
   const [isHydrating, setIsHydrating] = useState(true);
+  const [canChangePassword, setCanChangePassword] = useState(false);
+
+  useEffect(() => {
+    return subscribeToFirebaseAuth((user) => {
+      setCanChangePassword(isPasswordProviderUser(user));
+    });
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -198,70 +219,137 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
   }, []);
 
   const value = useMemo<AuthSessionContextValue>(() => {
+    function resolvePlatform() {
+      return Platform.OS === "ios" ? "ios" : Platform.OS === "android" ? "android" : "web";
+    }
+
+    async function persistAuthResult(auth: {
+      access_token: string;
+      access_expires_at: string;
+      refresh_token: string;
+      refresh_expires_at: string;
+      user: Profile;
+    }) {
+      const nextSession: PersistedAuthSession = {
+        accessToken: auth.access_token,
+        accessExpiresAt: auth.access_expires_at,
+        refreshToken: auth.refresh_token,
+        refreshExpiresAt: auth.refresh_expires_at,
+        user: auth.user
+      };
+
+      await writeStoredSession(nextSession);
+      setPersisted(nextSession);
+
+      return nextSession;
+    }
+
+    async function exchangeFirebaseSession(platform: "android" | "ios" | "web") {
+      const user = firebaseAuth.currentUser;
+      if (!user) {
+        throw new Error("Firebase session is missing. Please try again.");
+      }
+
+      if (!user.emailVerified) {
+        await sendFirebaseEmailVerification(user);
+        await signOutFromFirebase();
+        throw new Error("Verify your email before signing in. We sent a fresh verification link.");
+      }
+
+      const idToken = await getFirebaseIDToken(user);
+      try {
+        const auth = await loginWithFirebase({
+          id_token: idToken,
+          platform
+        });
+
+        await persistAuthResult(auth);
+      } catch (error) {
+        await signOutFromFirebase();
+        throw error;
+      }
+    }
+
+    async function getFreshAccessToken() {
+      if (!persisted?.accessToken || !persisted.refreshToken) {
+        throw new Error("You need to sign in again.");
+      }
+
+      if (isExpired(persisted.refreshExpiresAt)) {
+        await writeStoredSession(null);
+        setPersisted(null);
+        throw new Error("Your session expired. Please sign in again.");
+      }
+
+      if (!shouldRefreshAccessToken(persisted.accessExpiresAt)) {
+        return persisted.accessToken;
+      }
+
+      try {
+        const refreshed = await refreshWithToken(persisted.refreshToken);
+        const nextSession = await persistAuthResult(refreshed);
+        return nextSession.accessToken;
+      } catch {
+        await writeStoredSession(null);
+        setPersisted(null);
+        throw new Error("Your session expired. Please sign in again.");
+      }
+    }
+
     return {
       session: toSessionShape(persisted),
       isHydrating,
+      canChangePassword,
       signIn: async (email, password) => {
-        const auth = await loginWithPassword({
-          email: email.trim().toLowerCase(),
-          password
-        });
-
-        const nextSession: PersistedAuthSession = {
-          accessToken: auth.access_token,
-          accessExpiresAt: auth.access_expires_at,
-          refreshToken: auth.refresh_token,
-          refreshExpiresAt: auth.refresh_expires_at,
-          user: auth.user,
-          hasCompletedOnboarding: false
-        };
-
-        await writeStoredSession(nextSession);
-        setPersisted(nextSession);
+        await signInToFirebaseWithEmail(email.trim().toLowerCase(), password);
+        await exchangeFirebaseSession(resolvePlatform());
+      },
+      signInWithGoogleIdToken: async (idToken, platform) => {
+        await signInToFirebaseWithGoogleIdToken(idToken);
+        await exchangeFirebaseSession(platform);
       },
       register: async (name, email, password) => {
-        const response = await registerWithPassword({
-          name: name.trim(),
-          email: email.trim().toLowerCase(),
-          password
+        const normalizedEmail = email.trim().toLowerCase();
+        const availability = await checkEmailAvailability({
+          email: normalizedEmail
         });
+        if (!availability.available) {
+          throw new Error("An account with this email already exists.");
+        }
 
-        return response.message;
+        const user = await createFirebaseUser(name.trim(), normalizedEmail, password);
+        await sendFirebaseEmailVerification(user);
+        await signOutFromFirebase();
+
+        return "Check your inbox and verify your email before signing in.";
       },
-      resendRegistrationOtp: async (email) => {
-        const response = await resendRegisterOtp({
+      requestPasswordResetEmail: async (email) => {
+        const normalizedEmail = email.trim().toLowerCase();
+        await sendFirebasePasswordReset(normalizedEmail);
+        return "We sent a Firebase password reset email if this account exists.";
+      },
+      getFreshAccessToken,
+      updateProfile: async (name, email) => {
+        const accessToken = await getFreshAccessToken();
+
+        const profile = await updateMe(accessToken, {
+          name: name.trim(),
           email: email.trim().toLowerCase()
         });
 
-        return response.message;
-      },
-      verifyRegistrationOtp: async (email, otp) => {
-        const auth = await verifyRegisterOtp({
-          email: email.trim().toLowerCase(),
-          otp: otp.trim()
-        });
-
         const nextSession: PersistedAuthSession = {
-          accessToken: auth.access_token,
-          accessExpiresAt: auth.access_expires_at,
-          refreshToken: auth.refresh_token,
-          refreshExpiresAt: auth.refresh_expires_at,
-          user: auth.user,
-          hasCompletedOnboarding: false
+          ...(persisted as PersistedAuthSession),
+          accessToken,
+          user: profile
         };
 
         await writeStoredSession(nextSession);
         setPersisted(nextSession);
+
+        return profile;
       },
       updatePassword: async (currentPassword, nextPassword) => {
-        if (!persisted?.accessToken) {
-          throw new Error("You need to sign in again.");
-        }
-
-        await changePassword(persisted.accessToken, {
-          current_password: currentPassword,
-          new_password: nextPassword
-        });
+        await updateFirebasePassword(currentPassword, nextPassword);
       },
       signOut: async () => {
         try {
@@ -270,24 +358,23 @@ export function AuthSessionProvider({ children }: PropsWithChildren) {
           // Ignore logout failures and still clear local session.
         }
 
-        await writeStoredSession(null);
-        setPersisted(null);
-      },
-      completeOnboarding: async () => {
-        if (!persisted) {
-          return;
+        try {
+          await signOutFromGoogleProvider();
+        } catch {
+          // Ignore Google provider sign-out failures and still clear local session.
         }
 
-        const nextSession: PersistedAuthSession = {
-          ...persisted,
-          hasCompletedOnboarding: true
-        };
+        try {
+          await signOutFromFirebase();
+        } catch {
+          // Ignore Firebase sign-out failures and still clear local session.
+        }
 
-        await writeStoredSession(nextSession);
-        setPersisted(nextSession);
+        await writeStoredSession(null);
+        setPersisted(null);
       }
     };
-  }, [isHydrating, persisted]);
+  }, [canChangePassword, isHydrating, persisted]);
 
   return <AuthSessionContext.Provider value={value}>{children}</AuthSessionContext.Provider>;
 }

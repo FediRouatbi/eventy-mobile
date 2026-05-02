@@ -11,6 +11,7 @@ type ThemeContextValue = {
   isDark: boolean;
   colors: typeof lightTheme.colors;
   radius: typeof lightTheme.radius;
+  typography: typeof lightTheme.typography;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -28,9 +29,10 @@ export function AppThemeProvider({ children }: PropsWithChildren) {
       setMode,
       isDark,
       colors: activeTheme.colors,
-      radius: activeTheme.radius
+      radius: activeTheme.radius,
+      typography: activeTheme.typography
     };
-  }, [activeTheme.colors, activeTheme.radius, isDark, mode]);
+  }, [activeTheme.colors, activeTheme.radius, activeTheme.typography, isDark, mode]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
